@@ -1,0 +1,17 @@
+[package]
+name = "rawsocket_rs"
+version = "0.1.0"
+edition = "2024"
+
+
+[lib]
+name = "rawsocket"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pnet = "0.35.0"
+pnet_macros = "0.35.0"
+pnet_macros_support = "0.35.0"
+pyo3 = { version = "0.20.0", features = ["extension-module"] }
+pyo3-asyncio = { version = "0.20.0", features = ["tokio-runtime"] }
+tokio = { version = "1", features = ["full"] }
