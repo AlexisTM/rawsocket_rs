@@ -1,7 +1,7 @@
 #![allow(unexpected_cfgs)]
 use pnet::packet::Packet;
 use pnet::packet::ethernet::{EtherType, EthernetPacket};
-use rawsocket_rs::server::RawServer;
+use rawsocket::server::RawServer;
 
 use pnet_macros::packet;
 
@@ -46,8 +46,9 @@ async fn packet_handler(packet_data: Vec<u8>) {
 }
 
 #[tokio::main]
-async fn main() {
-    let mut server = RawServer::new("wlp59s0").expect("Failed to create server");
+async fn main() -> std::io::Result<()> {
+    let interface = std::env::args().nth(1).expect("usage: <interface>");
+    let mut server = RawServer::new(&interface)?;
     println!("Server started, waiting for packets...");
-    server.spin(packet_handler).await;
+    server.spin(packet_handler).await
 }

@@ -1,8 +1,10 @@
 [package]
 name = "rawsocket_rs"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
-
+description = "Asyncio raw Ethernet sockets for Python, backed by pnet"
+readme = "README.md"
+license = "MIT"
 
 [lib]
 name = "rawsocket"
@@ -10,8 +12,11 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 pnet = "0.35.0"
+pyo3 = "0.30"
+pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
+tokio = { version = "1", features = ["rt", "sync"] }
+
+[dev-dependencies]
 pnet_macros = "0.35.0"
 pnet_macros_support = "0.35.0"
-pyo3 = { version = "0.20.0", features = ["extension-module"] }
-pyo3-asyncio = { version = "0.20.0", features = ["tokio-runtime"] }
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

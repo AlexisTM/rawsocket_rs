@@ -2,7 +2,25 @@
 
 Library to use raw sockets in Python. In Rust, use `pnet` directly and you can check how to use it in this library.
 
+## Usage
+
+```python
+sock = RawSocket("eth0")
+await sock.send(b"\xff" * 6, 0x88B5, b"hello")
+packet = await sock.recv()  # .source, .destination, .ethertype, .payload
+```
+
+`send` and `recv` can run at the same time. See `examples/` for complete programs.
+
+In Rust, `RawServer::spin` handles frames one at a time, in order. Use `spin_parallel(limit, callback)` to run up to `limit` callbacks at once, without ordering.
+
 ## Installation
+
+Build and install into the active virtualenv with `maturin develop`. Needs Python 3.9 or newer.
+
+### Linux
+
+Raw sockets need root or `CAP_NET_RAW`. Without it, `RawSocket(...)` raises `PermissionError`.
 
 ### Windows
 

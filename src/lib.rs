@@ -1,8 +1,3 @@
-// Allow the lints that warns about unsafe operations and non-local impls.
-// This is necessary for PyO3's macros in Rust 2024 edition and is safe here.
-#![allow(unsafe_op_in_unsafe_fn)]
-#![allow(non_local_definitions)]
-
 use pnet::datalink::{self, NetworkInterface};
 use pnet::packet::Packet;
 use pnet::packet::ethernet::{EtherType, EthernetPacket as EthernetPacketRs};
@@ -10,41 +5,36 @@ use pnet::util::MacAddr;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-use pyo3_asyncio::tokio::future_into_py;
+use pyo3_async_runtimes::tokio::future_into_py;
 use std::sync::Arc;
-use tokio::runtime::Runtime;
-use tokio::sync::Mutex;
 
-mod socket;
+pub mod server;
+pub mod socket;
 use socket::RawSocket as RawSocketRs;
 
 #[pyclass]
-#[derive(Clone)]
 struct RawSocket {
-    socket: Arc<Mutex<RawSocketRs>>,
-    _rt: Arc<Runtime>,
+    socket: Arc<RawSocketRs>,
 }
 
 #[pyclass]
 pub struct EthernetPacket {
-    // The pnet library uses zerocopy which conflicts on lifetimes when passing it to Python
+    // pnet packets borrow their buffer, which Python classes cannot do.
     packet_data: Vec<u8>,
-    pub destination: MacAddr,
-    pub source: MacAddr,
-    pub ethertype: EtherType,
+    destination: MacAddr,
+    source: MacAddr,
+    ethertype: EtherType,
 }
 
 #[pymethods]
 impl EthernetPacket {
     #[new]
     fn new(packet_data: Vec<u8>) -> PyResult<Self> {
-        // Create a temporary view to parse the packet.
-        let packet_view = EthernetPacketRs::new(&packet_data)
+        let packet = EthernetPacketRs::new(&packet_data)
             .ok_or_else(|| PyValueError::new_err("Invalid Ethernet packet data"))?;
-
-        let destination = packet_view.get_destination();
-        let source = packet_view.get_source();
-        let ethertype = packet_view.get_ethertype();
+        let destination = packet.get_destination();
+        let source = packet.get_source();
+        let ethertype = packet.get_ethertype();
         Ok(Self {
             packet_data,
             destination,
@@ -54,18 +44,19 @@ impl EthernetPacket {
     }
 
     #[getter]
-    fn payload<'p>(&self, py: Python<'p>) -> PyResult<Py<PyBytes>> {
-        let packet = EthernetPacketRs::new(&self.packet_data).unwrap();
-        Ok(PyBytes::new(py, packet.payload()).into())
-    }
-    #[getter]
-    fn destination<'p>(&self, py: Python<'p>) -> Py<PyBytes> {
-        PyBytes::new(py, &self.destination.octets()).into()
+    fn payload<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        let packet = EthernetPacketRs::new(&self.packet_data).expect("validated in new");
+        PyBytes::new(py, packet.payload())
     }
 
     #[getter]
-    fn source<'p>(&self, py: Python<'p>) -> Py<PyBytes> {
-        PyBytes::new(py, &self.source.octets()).into()
+    fn destination<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.destination.octets())
+    }
+
+    #[getter]
+    fn source<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.source.octets())
     }
 
     #[getter]
@@ -78,54 +69,37 @@ impl EthernetPacket {
 impl RawSocket {
     #[new]
     fn new(interface_name: &str) -> PyResult<Self> {
-        let rt = Arc::new(Runtime::new()?);
-        let socket = rt.block_on(async {
-            RawSocketRs::new(interface_name)
-                .await
-                .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))
-        })?;
-        Ok(RawSocket {
-            socket: Arc::new(Mutex::new(socket)),
-            _rt: rt,
+        Ok(Self {
+            socket: Arc::new(RawSocketRs::new(interface_name)?),
         })
     }
 
-    fn send<'p>(
+    fn send<'py>(
         &self,
-        py: Python<'p>,
+        py: Python<'py>,
         dest: &[u8],
         ethertype: u16,
         payload: &[u8],
-    ) -> PyResult<&'p PyAny> {
-        let dest_mac = MacAddr::from(<[u8; 6]>::try_from(dest).map_err(|_| {
-            pyo3::exceptions::PyValueError::new_err("Destination MAC address must be 6 bytes")
-        })?);
-        let eth_type = EtherType::new(ethertype);
-        let payload_owned = payload.to_owned();
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let dest = <[u8; 6]>::try_from(dest)
+            .map_err(|_| PyValueError::new_err("Destination MAC address must be 6 bytes"))?;
+        let payload = payload.to_owned();
         let socket = self.socket.clone();
 
         future_into_py(py, async move {
-            let mut s = socket.lock().await;
-            s.send(dest_mac, eth_type, &payload_owned)
-                .await
-                .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))?;
+            socket
+                .send(dest.into(), EtherType(ethertype), &payload)
+                .await?;
             Ok(())
         })
     }
 
-    fn recv<'p>(&self, py: Python<'p>) -> PyResult<&'p PyAny> {
+    fn recv<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let socket = self.socket.clone();
-        future_into_py(py, async move {
-            let mut s = socket.lock().await;
-            let packet_data = s
-                .recv()
-                .await
-                .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))?;
-
-            EthernetPacket::new(packet_data)
-        })
+        future_into_py(py, async move { EthernetPacket::new(socket.recv().await?) })
     }
 }
+
 /// A Python class representing a network interface.
 #[pyclass(name = "Interface")]
 struct InterfaceWrapper {
@@ -162,7 +136,7 @@ impl InterfaceWrapper {
     }
 }
 
-// Convert from the pnet NetworkInterface to our Python--exposed wrapper.
+// Convert from the pnet NetworkInterface to our Python-exposed wrapper.
 impl From<NetworkInterface> for InterfaceWrapper {
     fn from(iface: NetworkInterface) -> Self {
         let is_up = iface.is_up();
@@ -191,7 +165,7 @@ fn list_interfaces() -> PyResult<Vec<InterfaceWrapper>> {
 }
 
 #[pymodule]
-fn rawsocket(_py: Python, m: &PyModule) -> PyResult<()> {
+fn rawsocket(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RawSocket>()?;
     m.add_class::<EthernetPacket>()?;
     m.add_class::<InterfaceWrapper>()?;
